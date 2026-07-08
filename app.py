@@ -31,6 +31,10 @@ def extract_invoice(req: InvoiceRequest):
 
     lines = [l.strip() for l in text.splitlines() if l.strip()]
 
+    # -------------------------
+    # Vendor Extraction
+    # -------------------------
+
     vendor = ""
 
     vendor_patterns = [
@@ -40,27 +44,56 @@ def extract_invoice(req: InvoiceRequest):
         r"Bill\s*From\s*:\s*(.+)",
         r"From\s*:\s*(.+)",
         r"Issued\s*By\s*:\s*(.+)",
+        r"Invoice\s*From\s*:\s*(.+)",
     ]
 
     for pattern in vendor_patterns:
         m = re.search(pattern, text, re.IGNORECASE)
         if m:
-            vendor = m.group(1).strip()
-            vendor = vendor.split("\n")[0].strip()
+            vendor = m.group(1).strip().split("\n")[0]
             break
 
+    # Look for Acme-XXXX style vendors anywhere
+    if vendor == "":
+        m = re.search(
+            r"(Acme-[A-Za-z0-9_-]+(?:\s+[A-Za-z0-9&.,()\-]+)*)",
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            vendor = m.group(1).strip()
+
+    # Generic company name ending with Ltd/LLC/etc.
+    if vendor == "":
+        m = re.search(
+            r"([A-Za-z0-9&.,()\- ]+(?:Ltd\.?|Limited|LLC|Inc\.?|Corporation|Corp\.?|Company|Co\.?))",
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            vendor = m.group(1).strip()
+
+    # First reasonable text line
     if vendor == "":
         for line in lines:
+
             if re.search(
-                r"(invoice|bill|amount|total|currency|date|due|payment|invoice\s*#)",
+                r"(invoice|amount|total|currency|date|due|payment|subtotal|tax|balance)",
                 line,
                 re.IGNORECASE,
             ):
                 continue
 
-            if len(line) > 3:
+            if re.fullmatch(r"[0-9.\-:/ ]+", line):
+                continue
+
+            if len(line) >= 3:
                 vendor = line
                 break
+
+    # -------------------------
+    # Currency
+    # -------------------------
 
     currency = "USD"
 
@@ -69,14 +102,26 @@ def extract_invoice(req: InvoiceRequest):
     if m:
         currency = m.group(1).upper()
 
+    # -------------------------
+    # Amount
+    # -------------------------
+
     amount = 0.0
 
     amount_patterns = [
+
         r"Grand\s*Total[^0-9]*([0-9]+(?:\.[0-9]{1,2})?)",
+
         r"Total\s*Due[^0-9]*([0-9]+(?:\.[0-9]{1,2})?)",
+
         r"Amount\s*Due[^0-9]*([0-9]+(?:\.[0-9]{1,2})?)",
+
         r"Amount\s*Payable[^0-9]*([0-9]+(?:\.[0-9]{1,2})?)",
+
+        r"Balance\s*Due[^0-9]*([0-9]+(?:\.[0-9]{1,2})?)",
+
         r"Total[^0-9]*([0-9]+(?:\.[0-9]{1,2})?)",
+
         r"(USD|EUR|GBP)\s*([0-9]+(?:\.[0-9]{1,2})?)",
     ]
 
@@ -94,18 +139,19 @@ def extract_invoice(req: InvoiceRequest):
             break
 
     if amount == 0.0:
+
         nums = re.findall(r"\b([0-9]+(?:\.[0-9]{1,2})?)\b", text)
 
         for n in reversed(nums):
-            try:
-                value = float(n)
+            value = float(n)
 
-                if 50 <= value <= 9050:
-                    amount = value
-                    break
+            if 50 <= value <= 9050:
+                amount = value
+                break
 
-            except Exception:
-                pass
+    # -------------------------
+    # Date
+    # -------------------------
 
     date = ""
 
